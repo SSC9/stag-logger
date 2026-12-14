@@ -86,3 +86,15 @@ What was slow, what took too many taps, what you wanted on the card that was mis
 ## V0.4.2 additions
 - [ ] Today no longer shows "Other activity". Data & settings has "Log a workout without the Watch"; a workout logged there still appears in History.
 - [ ] Record a non-lift workout on the Watch, tap the workout Shortcut, run the Mac scripts: it shows on that day in STAG Forage (once real mode is unlocked).
+
+## V0.5.0 additions
+- [ ] Time a full body check-in one-handed: 7 sites, 11 site-sides, 22 readings. Target: under 8 minutes. Note anything awkward (tape in one hand, typing with the other).
+- [ ] Each site card shows the gold line on the diagram, the landmark text and the "maps to" line. Arm and thigh cards show "Your mark" or the one-time setup link.
+- [ ] Tap the diagram on a site card: the Measurement guide opens, then back returns to the same card with your entries kept. It also opens from the intro and from Data & settings.
+- [ ] Enter two readings 1.0 cm or more apart: the "Take a third?" prompt appears; 0.9 cm apart: it does not. Third reading is stored; Keep stores two.
+- [ ] Skip a site with a reason: the summary shows it as skipped (not 0).
+- [ ] Set up landmarks for arm and thigh; redo one; the old value is replaced on screen, and the export keeps both rows.
+- [ ] Today no longer says "Body check-in · due" and nothing mentions monthly.
+- [ ] An older check-in appears under Past check-ins labelled legacy v0 with its original values.
+- [ ] Delete a test check-in (two steps, type delete): it disappears from Past check-ins. After the next export and Mac ingest it is gone from the clean tables.
+- [ ] Export: the share sheet includes the headers, measurements and anchors CSVs.

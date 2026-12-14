@@ -1,0 +1,50 @@
+{
+  "protocols": {
+    "tape_simple_v1": {
+      "protocol_id": "tape_simple_v1",
+      "landmark_version": "simple_v1",
+      "title": "Simple tape protocol",
+      "intro": "Rest-day morning, after the weigh-in, before food. Bare skin. Tape level and snug, not denting the skin. Two readings per site, taking the tape off between them.",
+      "minutes": 8,
+      "trials_per_site": 2,
+      "trial_gap_cm": 1.0,
+      "change_flag_cm": 1.0,
+      "skip_reasons": ["forgot", "no_tape", "injury", "other"],
+      "sites": [
+        { "site_id": "chest", "label": "Chest", "sides": ["none"],
+          "where": "Across the nipples, level all round, under the armpits at the back. Breathe out normally.",
+          "maps_to": "ISAK mesosternale (4th rib)", "anchor": null,
+          "lines": [[94, 158, 226, 158]] },
+        { "site_id": "waist_navel", "label": "Waist (navel)", "sides": ["none"],
+          "where": "Across the belly button, level. Breathe out normally.",
+          "maps_to": "Umbilical waist, near the NHANES iliac-crest level", "anchor": null,
+          "lines": [[110, 268, 210, 268]] },
+        { "site_id": "hips", "label": "Hips", "sides": ["none"],
+          "where": "Widest part of the butt seen side-on, feet together.",
+          "maps_to": "ISAK / NHANES hip", "anchor": null,
+          "lines": [[100, 342, 220, 342]] },
+        { "site_id": "arm_relaxed", "label": "Upper arm, relaxed", "sides": ["L", "R"],
+          "where": "Halfway from the shoulder tip to the elbow point, arm hanging loose.",
+          "maps_to": "NHANES mid-upper arm",
+          "anchor": { "reference": "shoulder_tip_below", "label": "cm below the shoulder tip", "from": "shoulder tip", "to": "elbow point" },
+          "lines": [[63.6, 171.2, 102.4, 180.8], [217.6, 180.8, 256.4, 171.2]],
+          "anchor_lines": [[98, 116, 66, 236], [222, 116, 254, 236]] },
+        { "site_id": "arm_flexed", "label": "Upper arm, flexed", "sides": ["L", "R"],
+          "where": "Biceps peak, arm forward at shoulder height, elbow at 90°, fully flexed.",
+          "maps_to": "ISAK arm flexed and tensed", "anchor": null,
+          "lines": [[74, 146, 104, 156], [246, 156, 216, 146]] },
+        { "site_id": "thigh_mid", "label": "Thigh, middle", "sides": ["L", "R"],
+          "where": "Halfway from the hip crease to the top of the kneecap, standing, thigh relaxed.",
+          "maps_to": "NHANES upper-leg midpoint ≈ ISAK mid-thigh",
+          "anchor": { "reference": "kneecap_top_above", "label": "cm above the kneecap top", "from": "hip crease", "to": "kneecap top" },
+          "lines": [[106, 430, 152, 430], [168, 430, 214, 430]],
+          "anchor_lines": [[135, 372, 125, 490], [185, 372, 195, 490]] },
+        { "site_id": "calf_max", "label": "Calf, thickest", "sides": ["L", "R"],
+          "where": "Thickest part, standing, calf relaxed.",
+          "maps_to": "ISAK maximum calf", "anchor": null,
+          "lines": [[104, 540, 138, 540], [182, 540, 216, 540]] }
+      ]
+    }
+  },
+  "current": "tape_simple_v1"
+}

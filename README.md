@@ -1,4 +1,4 @@
-# STAG logger (V0.4.2)
+# STAG logger (V0.5.0)
 
 A phone-first workout logger for one person. Plain HTML and JavaScript, no backend, no accounts, no analytics. Every set is saved on the device the moment it is logged (IndexedDB). It works offline once installed on the iPhone home screen.
 
@@ -71,7 +71,7 @@ Generate `stag_baselines.csv` privately (the script lives in the Drive, not here
 - Plan overview: a small body map next to every lift showing what it targets.
 - Left and right name the working limb (for example "Left leg (front)" on split squats).
 - Optional "Where" and "With" chips on Today before Start; remembered and editable later.
-- Monthly Body check-in: tape measurements in inches or cm, left and right where relevant, and a progress-photo prompt. Exported as `stag_body_checkins_*.csv`.
+- Body check-in (before v0.5.0): tape measurements in inches or cm, left and right where relevant, and a progress-photo prompt. Exported as `stag_body_checkins_*.csv`; these rows are the legacy protocol (`legacy_v0`) and still display unchanged.
 
 ## V0.4.1 changes
 - One "Session details" button on Today (where, who with) instead of two chips; it shows a short summary once filled.
@@ -80,3 +80,13 @@ Generate `stag_baselines.csv` privately (the script lives in the Drive, not here
 
 ## V0.4.2 changes
 - Non-lift workouts come from the Apple Watch automatically (via the Health Shortcut and export) and show in STAG Forage on their day. "Other activity" is gone from Today; Data & settings has "Log a workout without the Watch" for anything the Watch didn't record.
+
+## V0.5.0 changes
+- **Body check-in, simple tape protocol (`tape_simple_v1`).** 7 sites, each placed by an easy landmark that maps to a formal anthropometric site; every site is measured twice (cm only) and both readings are stored. The protocol (site ids, order, sides, wording, `trials_per_site`, `trial_gap_cm`, `change_flag_cm`, diagram lines) lives in `data/body_protocol.json`, so a later protocol needs no code.
+- **Flow:** intro, one card per site (diagram line highlighted, landmark text, "maps to" text, your saved mark for arm and thigh), L and R on one card in the order L1, R1, L2, R2, a prompt for a third reading when two readings differ by 1.0 cm or more, Skip with a reason, then a summary with change since the previous check-in. There is no cadence: no reminder, no "due" tag, no "monthly" wording. The old inches toggle is gone.
+- **Measurement guide** (intro, tap a site diagram, Data & settings): a full diagram with all tape lines labelled. Static SVG, works offline, no personal values.
+- **Landmark setup** (arm L/R, thigh L/R): enter the halfway distance once. Redoing appends a new anchor and supersedes the old one.
+- **Past check-ins** (Data & settings, check-in intro): view any check-in, legacy ones labelled `legacy v0`; **delete** a check-in with two confirmations (type `delete`). Only its ID and time are kept as a tombstone.
+- **Export** adds `stag_body_checkin_headers_*`, `stag_body_measurements_*` (one row per site, side and trial), `stag_body_anchors_*` and, after a delete, `stag_body_deletions_*`. All covered by `.gitignore`.
+- **Events:** `body_checkin` (with `protocol_id`), `body_anchor`, `body_checkin_deleted`.
+- **Tests** (synthetic numbers only): `tests/body.test.mjs` covers the trial-gap rule, mean/median, L and R rows, same-protocol comparisons, anchor supersede and CSV columns. Run `node tests/body.test.mjs`, or import `run()` in a browser. The ingest tests are in the private BIOME repo.

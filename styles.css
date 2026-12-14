@@ -236,3 +236,32 @@ body.locked{position:fixed;left:0;right:0;overflow:hidden}
 .sdbtn{display:block;width:100%;margin:0 0 10px;border:0;border-radius:12px;background:var(--fill);color:var(--link);font-size:15px;font-weight:600;padding:11px 14px;text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .sdbtn.set{color:var(--tx);font-weight:500}
 .go.danger-out{background:none;color:var(--hot);border:1px solid color-mix(in srgb,var(--hot) 45%,transparent)}
+
+/* ---- v0.5 body check-in (tape protocol) ---- */
+.tape{width:100%;height:auto;max-height:230px;display:block;margin:6px auto}
+.tape.wide{max-height:none}
+.tape .tb{fill:var(--fill);stroke:var(--sep);stroke-width:1.2}
+.tape .tb .bd{fill:none;stroke:var(--sep);stroke-width:1.5}.tape .tb .bdf{fill:var(--sep);stroke:none}
+.tape .tl{stroke:var(--mu);stroke-width:4;stroke-linecap:round;opacity:.35}
+.tape .tl.hot{stroke:var(--gold);stroke-width:7;opacity:1}
+.tape .al line{stroke:var(--mu);stroke-width:1.6;stroke-dasharray:4 4;opacity:.7}.tape .al circle{fill:var(--mu);opacity:.7}
+.tape .al.hot line{stroke:var(--gold);opacity:1}.tape .al.hot circle{fill:var(--gold);opacity:1}
+.tape .ll{fill:none;stroke:var(--sep);stroke-width:1}
+.tape .lt{fill:var(--tx);font-size:13px;font-weight:600}
+.ckcard .where{font-size:17px;margin:8px 0 2px}
+.ckcard .maps{font-size:12px;color:var(--mu);margin:0 0 8px}
+.ckcard .anch{font-size:14px;margin:6px 0;color:var(--link)}
+.ckrows{display:grid;gap:8px;margin:10px 0}
+.ckrow2{display:grid;grid-template-columns:74px 1fr;gap:8px;align-items:center}
+.ckrow2 b{color:var(--mu);font-size:13px}
+.ckrow2 .txt{width:100%;margin:0;text-align:center;font-size:20px}
+.ckrow2 .txt::placeholder{color:var(--mu);opacity:.55}
+.ckprog{height:4px;background:var(--fill);border-radius:2px;margin:0 0 10px}.ckprog i{display:block;height:100%;background:var(--gold);border-radius:2px}
+.ckwarn{background:var(--fill);border-radius:14px;padding:12px;margin:10px 0}
+.ckwarn .chips{margin:8px 0 0}
+.cksum{width:100%;border-collapse:collapse;font-size:14px;margin:8px 0;font-variant-numeric:tabular-nums}
+.cksum td,.cksum th{padding:6px 2px;border-top:1px solid var(--sep);text-align:left}.cksum th{color:var(--mu);font-weight:500;font-size:12px;border-top:0}
+.cksum .fl{color:var(--hot);font-weight:600}.cksum .sk{color:var(--mu)}
+.legtag{font-size:11px;background:var(--fill);color:var(--mu);border-radius:8px;padding:1px 7px;margin-left:6px}
+.tapeguide .gi{border-top:1px solid var(--sep);padding:10px 0}.tapeguide .gi b{display:block}
+.tapeguide .gi span{display:block;font-size:12px;color:var(--mu)}

@@ -1,7 +1,7 @@
 import { openDb, loadAll, append, requestPersistence, isPersisted, wipe, deleteWhere } from './store.js';
 import * as L from './logic.js';
 import { toCsv, parseCsv } from './csv.js';
-import { bodyMapSvg, pickerSvg, heatSvg } from './avatar.js';
+import { bodyMapSvg, pickerSvg, heatSvg, tapeFigureSvg } from './avatar.js';
 
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -13,7 +13,7 @@ const ICON_X = svg('<path d="M6 6l12 12M18 6L6 18"/>', 20);
 const ICON_I = svg('<circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8v.01"/>', 18);
 const ICON_PLAN = svg('<rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/>');
 
-let PLAN, LOG, S;
+let PLAN, LOG, S, PROTO;
 const ui = {
   view: 'today', pickWeek: null, pickDay: null, summaryId: null, historyId: null, readiness: null,
   ctx: null, w: null, r: null, rir: null, touched: false, sg: null, pendingNote: null,
@@ -25,6 +25,7 @@ const ui = {
 async function boot() {
   try {
     PLAN = await (await fetch('data/plan.json')).json();
+    PROTO = await (await fetch('data/body_protocol.json')).json();
     await openDb();
     LOG = await loadAll();
   } catch (e) {
@@ -136,7 +137,7 @@ function viewToday(active) {
   <div class="card links">
     <button class="lb" data-a="history">History</button>
     <button class="lb" data-a="bodyopen">Soreness or pain</button>
-    <button class="lb" data-a="checkinopen">Body check-in${L.checkinDue(S) ? ' · due' : ''}</button>
+    <button class="lb" data-a="checkinopen">Body check-in</button>
     <button class="lb" data-a="settings">Data &amp; settings</button>
   </div>`;
 }
@@ -335,6 +336,134 @@ function relayStatus() {
   if (!s.relay_url || !s.relay_vapid) return 'Not set up. Beeps work while the app is open.';
   return Notification.permission === 'granted' ? 'On: a notification arrives when rest is up.' : `Notifications: ${Notification.permission}. Tap Enable.`;
 }
+
+// ---------- body check-in (tape protocol; the protocol itself lives in data/body_protocol.json) ----------
+const proto = () => L.protocolOf(PROTO);
+const fmtD = v => v === null || v === undefined || v === '' ? '—' : (Number.isInteger(Math.round(v * 100) / 10) ? (Math.round(v * 10) / 10).toFixed(1) : (Math.round(v * 100) / 100).toFixed(2));
+const sideLbl = sd => sd === 'none' ? '' : sd;
+const sheetHeadA = (t, action) => `<div class="shead"><h2>${t}</h2><button class="x" data-a="${action}" aria-label="Close">${ICON_X}</button></div>`;
+const anchorText = (site, sd) => { const a = L.activeAnchor(S, site.site_id, sd); return a ? `${a.distance_cm} ${site.anchor.label}` : ''; };
+function ckNew() { const pr = proto(); return { pid: pr.protocol_id, date: L.localDate(), step: 'intro', v: {}, skip: {}, third: {}, kept: {}, times: {}, photos: false, warn: false, skipAsk: false }; }
+function ckReadDom() { if (!ui.ck) return; document.querySelectorAll('.tk').forEach(i => { ui.ck.v[i.dataset.k] = i.value; }); const n = $('#cknote'); if (n) ui.ck.note = n.value; }
+function ckGaps(pr, site) {
+  const ck = ui.ck; if (ck.skip[site.site_id]) return [];
+  return site.sides.filter(sd => { const k = L.siteKey(site.site_id, sd);
+    return L.needsThird(ck.v[L.trialKey(site.site_id, sd, 1)], ck.v[L.trialKey(site.site_id, sd, 2)], pr.trial_gap_cm) && !ck.third[k] && !ck.kept[k]; });
+}
+function ckCanLeave(pr, site) {
+  const ck = ui.ck; if (ck.skip[site.site_id]) return '';
+  let any = false;
+  for (const sd of site.sides) for (let t = 1; t <= 3; t++) {
+    const raw = ck.v[L.trialKey(site.site_id, sd, t)]; if (raw === '' || raw === undefined) continue;
+    const x = +raw; if (!(x > 0 && x < 300)) return 'Check that number.'; any = true;
+  }
+  if (!any) return 'Enter a reading, or tap Skip.';
+  for (const sd of site.sides) if (ck.third[L.siteKey(site.site_id, sd)] && (ck.v[L.trialKey(site.site_id, sd, 3)] ?? '') === '') return 'Enter the third reading, or tap Keep.';
+  return '';
+}
+// The draft as a list of reading rows (one per site, side and trial). Skipped sites keep a blank value and a reason, never 0.
+function ckReadings(pr) {
+  const ck = ui.ck, out = [], at = new Date().toISOString();
+  for (const site of pr.sites) for (const sd of site.sides) {
+    const an = site.anchor ? L.activeAnchor(S, site.site_id, sd) : null;
+    const base = { site_id: site.site_id, side: sd, logged_utc: ck.times[site.site_id] || at, anchor_id: an ? an.anchor_id : '' };
+    const reason = ck.skip[site.site_id];
+    if (reason) { out.push({ ...base, measurement_id: L.uid('m'), trial: 1, entered: '', value_cm: '', skipped_reason: reason }); continue; }
+    let got = 0;
+    for (let t = 1; t <= 3; t++) {
+      const raw = ck.v[L.trialKey(site.site_id, sd, t)];
+      if (raw === '' || raw === undefined || !isFinite(+raw) || (t === 3 && !ck.third[L.siteKey(site.site_id, sd)])) continue;
+      got++; out.push({ ...base, measurement_id: L.uid('m'), trial: t, entered: +raw, value_cm: Math.round(+raw * 10) / 10, skipped_reason: '' });
+    }
+    if (!got) out.push({ ...base, measurement_id: L.uid('m'), trial: 1, entered: '', value_cm: '', skipped_reason: 'other' });   // a side left blank while its pair was measured
+  }
+  return out;
+}
+const ckTable = (pr, c) => {
+  const vals = L.checkinValues(c);
+  const rows = pr.sites.flatMap(site => site.sides.map(sd => {
+    const k = L.siteKey(site.site_id, sd), e = vals[k]; if (!e) return '';
+    const name = `${esc(site.label)}${sideLbl(sd) ? ' ' + sideLbl(sd) : ''}`;
+    if (e.skipped) return `<tr><td>${name}</td><td colspan="3" class="sk">skipped · ${esc(L.SKIP_LABEL[e.skipped] || e.skipped)}</td><td></td></tr>`;
+    const ch = L.changeSince(S, c, k, pr.change_flag_cm);
+    const chTxt = ch ? `<span class="${ch.flagged ? 'fl' : ''}">${ch.delta > 0 ? '+' : ''}${fmtD(ch.delta)}${ch.flagged ? (ch.delta > 0 ? ' ▲' : ' ▼') : ''}</span>${ch.anchor_changed ? ' <small class="sk">new mark</small>' : ''}` : '';
+    return `<tr><td>${name}</td><td>${fmtD(e.trials[0])}</td><td>${fmtD(e.trials[1])}${e.trials[2] !== undefined ? ' / ' + fmtD(e.trials[2]) : ''}</td><td><b>${fmtD(e.derived)}</b></td><td>${chTxt}</td></tr>`;
+  })).join('');
+  return `<table class="cksum"><tr><th>Site</th><th>1</th><th>2 / 3</th><th>Value</th><th>Since last</th></tr>${rows}</table>`;
+};
+function ckSheet() {
+  const pr = proto(), ck = ui.ck, n = pr.sites.length;
+  if (ck.step === 'intro') {
+    const past = L.allCheckins(S).length;
+    return `${sheetHead('Body check-in')}<p class="sub">${esc(pr.intro)}</p><p class="sub small">About ${pr.minutes} minutes. ${pr.sites.length} sites, left and right where it applies. Weight is filled from your scale later.</p>
+      <div class="avwrap" data-a="ckguide">${tapeFigureSvg(pr, {})}</div>
+      <button class="opt" data-a="ckguide">Measurement guide<small>Where the tape goes, with a picture</small></button>
+      <button class="go" data-a="ckstart">Start</button>
+      ${past ? `<button class="opt" style="margin-top:12px" data-a="ckpast">Past check-ins<small>${past} saved</small></button>` : ''}`;
+  }
+  if (ck.step === 'summary') {
+    const draft = { checkin_id: 'draft', protocol_id: pr.protocol_id, landmark_version: pr.landmark_version, readings: ckReadings(pr) };
+    return `${sheetHead('Check-in summary')}<p class="sub small">Value is the mean of the two readings (median if three). “Since last” compares with your previous check-in, whenever that was.</p>
+      ${ckTable(pr, draft)}
+      <button class="chip ${ck.photos ? 'hot' : ''}" data-a="cphoto" style="margin:8px 0 4px">${ck.photos ? 'Progress photos taken ✓' : 'Progress photos taken today?'}</button>
+      <textarea id="cknote" class="txt" rows="2" placeholder="Note (optional)">${esc(ck.note || '')}</textarea>
+      <button class="go" data-a="checkinsave">Save check-in</button><button class="go sec" data-a="ckback">Back</button>`;
+  }
+  const i = ck.step, site = pr.sites[i], single = site.sides.length === 1;
+  const skipped = ck.skip[site.site_id], gaps = ck.warn ? ckGaps(pr, site) : [];
+  const ghost = sd => { const g = L.lastDerived(S, pr.protocol_id, pr.landmark_version, L.siteKey(site.site_id, sd)); return g === null ? '' : fmtD(g); };
+  const inputs = [];
+  for (let t = 1; t <= 3; t++) for (const sd of site.sides) {
+    if (t === 3 && !ck.third[L.siteKey(site.site_id, sd)]) continue;
+    const k = L.trialKey(site.site_id, sd, t);
+    inputs.push(`<div class="ckrow2"><b>${single ? 'Reading' : sideLbl(sd)} ${t}</b><input class="txt tk" inputmode="decimal" type="number" step="0.1" data-k="${k}" placeholder="${esc(ghost(sd) || 'cm')}" value="${esc(ck.v[k] ?? '')}" aria-label="${esc(site.label)} ${sideLbl(sd)} reading ${t}, cm"></div>`);
+  }
+  const anchorLines = site.anchor ? site.sides.map(sd => { const t = anchorText(site, sd); return t ? `<p class="anch">Your mark${single ? '' : ' (' + sd + ')'}: ${esc(t)}</p>` : `<p class="anch"><button class="lb" data-a="anchoropen" data-v="${site.site_id}:${sd}">Set up this landmark${single ? '' : ' (' + sd + ')'}</button> (one-time, ~1 min)</p>`; }).join('') : '';
+  const warn = gaps.map(sd => { const k = L.siteKey(site.site_id, sd), g = L.trialGap(ck.v[L.trialKey(site.site_id, sd, 1)], ck.v[L.trialKey(site.site_id, sd, 2)]);
+    return `<div class="ckwarn">Readings${single ? '' : ' (' + sd + ')'} differ by ${g.toFixed(1)} cm. Take a third?<div class="chips"><button data-a="ckthird" data-v="${k}">Third reading</button><button data-a="ckkeep" data-v="${k}">Keep</button></div></div>`; }).join('');
+  const thirdKeep = site.sides.filter(sd => ck.third[L.siteKey(site.site_id, sd)]).map(sd => `<button class="chip" data-a="ckkeep" data-v="${L.siteKey(site.site_id, sd)}">Keep two${single ? '' : ' (' + sd + ')'}</button>`).join(' ');
+  return `${sheetHead(esc(site.label))}<div class="ckcard"><div class="ckprog"><i style="width:${Math.round((i + (skipped ? 1 : 0.5)) / n * 100)}%"></i></div>
+    <div data-a="ckguide" role="button" aria-label="Open the measurement guide">${tapeFigureSvg(pr, { hot: site.site_id })}</div>
+    <p class="where">${esc(site.where)}</p><p class="maps">Maps to: ${esc(site.maps_to)}</p>${anchorLines}
+    ${skipped ? `<p class="sub">Skipped (${esc(L.SKIP_LABEL[skipped] || skipped)}).</p><button class="go sec" data-a="ckunskip">Measure it instead</button>` : `
+      <div class="ckrows">${inputs.join('')}</div>${warn}${thirdKeep ? `<div class="chips">${thirdKeep}</div>` : ''}
+      ${ck.skipAsk ? `<div class="ckwarn">Why skip?<div class="chips">${pr.skip_reasons.map(r => `<button data-a="ckskipgo" data-v="${r}">${esc(L.SKIP_LABEL[r] || r)}</button>`).join('')}</div></div>` : ''}
+      <button class="go" data-a="cknext">${i === n - 1 ? 'Review' : 'Next'}</button>
+      <div class="chips c"><button data-a="ckback">Back</button><button data-a="ckskip">Skip</button></div>`}
+    ${skipped ? `<button class="go" data-a="cknext">${i === n - 1 ? 'Review' : 'Next'}</button><div class="chips c"><button data-a="ckback">Back</button></div>` : ''}</div>`;
+}
+function ckGuideSheet() {
+  const pr = proto();
+  return `${sheetHeadA('Measurement guide', 'ckguideback')}<p class="sub small">${esc(pr.intro)}</p><div class="tapeguide">${tapeFigureSvg(pr, { labels: true, anchors: true })}
+    ${pr.sites.map(site => `<div class="gi"><b>${esc(site.label)}${site.sides.length > 1 ? ' · left and right' : ''}</b>${esc(site.where)}<span>Maps to: ${esc(site.maps_to)}</span>${site.anchor ? `<span>One-time mark: halfway between ${esc(site.anchor.from)} and ${esc(site.anchor.to)}. ${site.sides.map(sd => anchorText(site, sd) ? `Yours (${sd}): ${esc(anchorText(site, sd))}.` : '').join(' ')}</span>` : ''}</div>`).join('')}</div>
+    <button class="go sec" data-a="anchoropen" data-v="">Set up landmarks</button>`;
+}
+function anchorTargets() { return proto().sites.filter(x => x.anchor).flatMap(site => site.sides.map(sd => ({ site, sd }))); }
+function anchorSheet() {
+  const an = ui.an, t = an.list[an.i], cur = L.activeAnchor(S, t.site.site_id, t.sd);
+  return `${sheetHeadA('Set up landmarks', 'anchorback')}<div class="ckprog"><i style="width:${Math.round((an.i + 0.5) / an.list.length * 100)}%"></i></div>
+    <b>${esc(t.site.label)} · ${t.sd === 'L' ? 'left' : 'right'}</b>
+    <div class="avwrap">${tapeFigureSvg(proto(), { hot: t.site.site_id })}</div>
+    <p class="sub">Measure the full length from the ${esc(t.site.anchor.from)} to the ${esc(t.site.anchor.to)}, halve it, and enter the halfway distance.</p>
+    <div class="ckrows"><div class="ckrow2"><b>cm</b><input id="anv" class="txt" inputmode="decimal" type="number" step="0.1" placeholder="${cur ? esc(cur.distance_cm) : 'cm'}" aria-label="Halfway distance in cm"></div></div>
+    <p class="sub small">${cur ? `Current: ${esc(anchorText(t.site, t.sd))}. Saving a new value replaces it; the old one is kept.` : 'Marked once; reused every check-in.'}</p>
+    <button class="go" data-a="anchorsave">${an.i === an.list.length - 1 ? 'Save and finish' : 'Save and next'}</button>
+    <div class="chips c"><button data-a="anchorskip">Skip</button></div>`;
+}
+function ckPastSheet() {
+  const list = L.allCheckins(S);
+  return `${sheetHeadA('Past check-ins', 'ckpastback')}${list.length ? list.map(c => `<button class="opt" data-a="ckdetail" data-v="${c.checkin_id}">${esc(c.date)}${c.legacy ? '<span class="legtag">legacy v0</span>' : ''}<small>${c.n} reading${c.n === 1 ? '' : 's'}</small></button>`).join('') : '<p class="sub">None yet.</p>'}`;
+}
+function ckDetailSheet(id) {
+  const t = S.tape.find(c => c.checkin_id === id), lg = S.checkins.find(c => c.checkin_id === id), pr = proto();
+  let body = '';
+  if (t) body = `<p class="sub small">${esc(t.protocol_id)}${t.photos ? ' · photos taken' : ''}${t.status === 'partial' ? ' · partial' : ''}</p>${ckTable(L.protocolOf(PROTO, t.protocol_id) || pr, t)}${t.note ? `<p class="notebox">${esc(t.note)}</p>` : ''}`;
+  else if (lg) body = `<p class="sub small">Legacy protocol (v0): landmarks were not defined, so these are not comparable with newer check-ins. Values are shown as entered.</p>
+    <table class="cksum"><tr><th>Site</th><th>Value</th></tr>${L.checkinRows(lg).map(r => `<tr><td>${esc(r.site)}${r.side ? ' ' + esc(r.side) : ''}</td><td>${fmtD(r.value)} ${esc(r.unit)}</td></tr>`).join('')}</table>${lg.note ? `<p class="notebox">${esc(lg.note)}</p>` : ''}`;
+  else body = '<p class="sub">This check-in is gone.</p>';
+  return `${sheetHeadA(esc((t || lg || { date: '' }).date) + (lg ? '<span class="legtag">legacy v0</span>' : ''), 'ckdetailback')}${body}${(t || lg) ? `<button class="opt danger" data-a="ckdel1" data-v="${id}" style="margin-top:12px">Delete this check-in<small>Permanent. Asks twice.</small></button>` : ''}`;
+}
+
 function viewSheet() {
   const sh = ui.sheet; if (!sh && !ui.edit) return '';
   let body = '';
@@ -380,14 +509,20 @@ function viewSheet() {
       ${a.note ? `<p class="notebox">${esc(a.note)}</p>` : ''}<button class="go danger" data-a="avoid" data-v="${a.activity_id}">Remove activity</button>` : '';
   } else if (sh.type === 'ww') {
     body = `${sheetHead('Session details')}<p class="sub small">Optional. Saved with this session.</p>${detailsFields(defaultWhere(), ui.with).replace('<details ', '<details open ')}<button class="go" data-a="wwsave">Done</button>`;
-  } else if (sh.type === 'checkin') {
-    const c = ui.ck;
-    body = `${sheetHead('Body check-in')}<p class="sub small">Monthly. Same time of day, same tape placement, ideally measured by the same person. Weight is filled from your scale later.</p>
-      <div class="seg n3" style="grid-template-columns:1fr 1fr"><button data-a="cunit" data-v="in" class="${c.unit === 'in' ? 'on' : ''}">inches</button><button data-a="cunit" data-v="cm" class="${c.unit === 'cm' ? 'on' : ''}">cm</button></div>
-      <div class="ckgrid">${L.CHECKIN_SITES.map(([id, t, sided]) => `<div class="ckrow"><span>${t}</span>${(sided ? ['left', 'right'] : ['']).map(sd => `<input class="txt ck" inputmode="decimal" type="number" step="0.1" data-k="${id}${sd ? ':' + sd : ''}" placeholder="${sd ? sd[0].toUpperCase() : '—'}" value="${esc(c.values[id + (sd ? ':' + sd : '')] ?? '')}">`).join('')}</div>`).join('')}</div>
-      <button class="chip ${c.photos ? 'hot' : ''}" data-a="cphoto" style="margin:12px 0 4px">${c.photos ? 'Progress photos taken ✓' : 'Progress photos taken?'}</button>
-      <p class="sub small">Photos: phone on a fixed stand at navel height, tape marks on floor and wall, morning before eating, same shorts and light. Front, side and back relaxed, plus front and back double biceps.</p>
-      <button class="go" data-a="checkinsave">Save check-in</button>`;
+  } else if (sh.type === 'checkin') body = ckSheet();
+  else if (sh.type === 'ckguide') body = ckGuideSheet();
+  else if (sh.type === 'anchors') body = anchorSheet();
+  else if (sh.type === 'ckpast') body = ckPastSheet();
+  else if (sh.type === 'ckdetail') body = ckDetailSheet(sh.id);
+  else if (sh.type === 'ckdel1') {
+    const t = S.tape.find(c => c.checkin_id === sh.id), lg = S.checkins.find(c => c.checkin_id === sh.id), c = t || lg;
+    body = `${sheetHead('Delete this check-in?')}<p class="sub">This removes the check-in from ${esc(c ? c.date : '')}${lg ? ' (legacy v0)' : ''} from this phone: ${t ? t.readings.filter(r => !r.skipped_reason).length : L.checkinRows(lg).length} readings. It no longer appears in comparisons or future exports. <b>This cannot be undone.</b></p>
+      <p class="sub small">Only its ID and the deletion time are kept, so copies you already exported are removed the next time the Mac ingests. Old export files in Drive still contain it until you delete them.</p>
+      <button class="go danger" data-a="ckdel2" data-v="${sh.id}">Continue</button><button class="go sec" data-a="close">Cancel</button>`;
+  } else if (sh.type === 'ckdel2') {
+    body = `${sheetHead('Last check')}<p class="sub">Type <b>delete</b> to remove this check-in for good.</p>
+      <input id="ckdelword" class="txt" autocapitalize="none" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="delete" aria-label="Type delete to confirm">
+      <button id="ckdelgo" class="go danger" data-a="ckdelgo" data-v="${sh.id}" disabled>Delete for good</button><button class="go sec" data-a="close">Keep it</button>`;
   } else if (sh.type === 'plan') body = planSheet();
   else if (sh.type === 'exmenu') {
     const sess = L.activeSession(S), st = sess && curState(sess), fresh = st && L.isFresh(st);
@@ -403,6 +538,9 @@ function viewSheet() {
       <div class="kv"><span>Starting weights loaded</span><span>${Object.keys(S.baselines).length}</span></div>
       <label class="opt" style="margin-top:12px">Load starting-weights CSV<small>Stays on this phone. Columns: exercise_key, weight_lb, reps, date, source</small><input type="file" accept=".csv,text/csv" data-a="baselines" style="margin-top:8px"></label>
       <button class="opt" data-a="activityopen">Log a workout without the Watch<small>Watch workouts are captured automatically</small></button>
+      <button class="opt" data-a="ckguide">Measurement guide<small>Where the tape goes, with a picture</small></button>
+      <button class="opt" data-a="anchoropen" data-v="">Set up landmarks<small>One-time halfway marks for arm and thigh</small></button>
+      <button class="opt" data-a="ckpast">Past check-ins<small>View or delete a body check-in</small></button>
       <button class="opt" data-a="exportall">Export everything (CSVs)<small>All sessions, sets, body events and activities</small></button>
       <button class="opt" data-a="backup">Save full backup (JSON)<small>Raw event log. Keep it private. Monthly is plenty.</small></button>
       <details><summary>Rest alerts (push)</summary><p class="sub small">${esc(relayStatus())}</p>
@@ -585,11 +723,20 @@ function filesFor(sessions, label) {
   if (dels.length) files.push({ name: `stag_deletions_${label}.csv`, text: toCsv(L.DELETION_COLS, dels), type: 'text/csv' });
   const exportedCk = new Set(S.exports.flatMap(e => e.checkin_ids || [])), cks = S.checkins.filter(c => label === 'all' || !exportedCk.has(c.checkin_id));
   if (cks.length || label === 'all') files.push({ name: `stag_body_checkins_${label}.csv`, text: toCsv(L.CHECKIN_COLS, cks.flatMap(L.checkinRows)), type: 'text/csv' });
+  const exportedTape = exportedCk, tapes = S.tape.filter(c => label === 'all' || !exportedTape.has(c.checkin_id));
+  if (tapes.length || label === 'all') {
+    files.push({ name: `stag_body_checkin_headers_${label}.csv`, text: toCsv(L.HEADER_COLS, tapes.map(L.headerRow)), type: 'text/csv' });
+    files.push({ name: `stag_body_measurements_${label}.csv`, text: toCsv(L.MEASUREMENT_COLS, tapes.flatMap(L.measurementRows)), type: 'text/csv' });
+  }
+  const exportedAn = new Set(S.exports.flatMap(e => e.anchor_ids || [])), ans = S.anchors.filter(a => label === 'all' || !exportedAn.has(a.anchor_id));
+  if (ans.length || label === 'all') files.push({ name: `stag_body_anchors_${label}.csv`, text: toCsv(L.ANCHOR_COLS, ans.map(L.anchorRow)), type: 'text/csv' });
+  const exportedCkDel = new Set(S.exports.flatMap(e => e.deleted_checkin_ids || [])), ckDels = S.deletedCheckins.filter(d => label === 'all' || !exportedCkDel.has(d.checkin_id));
+  if (ckDels.length) files.push({ name: `stag_body_deletions_${label}.csv`, text: toCsv(L.CHECKIN_DEL_COLS, ckDels), type: 'text/csv' });
   if (acts.length || label === 'all') files.push({ name: `stag_activities_${label}.csv`, text: toCsv(L.ACTIVITY_COLS, acts.map(L.activityRow)), type: 'text/csv' });
   const to = LOG.length ? LOG[LOG.length - 1].id : 0;
   if (label !== 'all') files.push({ name: `stag_events_${label}.json`, type: 'application/json',
     text: JSON.stringify({ app: 'stag', version: L.APP_VERSION, exported_utc: new Date().toISOString(), from_event_id: S.lastExportedEventId, to_event_id: to, log: LOG.filter(e => e.id > S.lastExportedEventId) }) });
-  return { files, bodyIds: be.map(e => e.event_id), actIds: acts.map(a => a.activity_id), ckIds: cks.map(c => c.checkin_id), delIds: dels.map(d => d.session_id), to };
+  return { files, bodyIds: be.map(e => e.event_id), actIds: acts.map(a => a.activity_id), ckIds: [...cks, ...tapes].map(c => c.checkin_id), anIds: ans.map(a => a.anchor_id), ckDelIds: ckDels.map(d => d.checkin_id), delIds: dels.map(d => d.session_id), to };
 }
 async function deliver(files) {
   const fs = files.map(f => new File([f.text], f.name, { type: f.type || 'text/csv' }));
@@ -605,10 +752,10 @@ async function deliver(files) {
   return 'downloaded';
 }
 async function exportSessions(ids, label) {
-  const sessions = ids.map(i => S.sessions[i]).filter(s => s && !s.voided), { files, bodyIds, actIds, ckIds, delIds, to } = filesFor(sessions, label);
+  const sessions = ids.map(i => S.sessions[i]).filter(s => s && !s.voided), { files, bodyIds, actIds, ckIds, anIds, ckDelIds, delIds, to } = filesFor(sessions, label);
   const how = await deliver(files);
   if (how === 'cancelled') return; // no banner for a cancel
-  await act('export', { kind: label, session_ids: ids, body_event_ids: bodyIds, activity_ids: actIds, checkin_ids: ckIds, deleted_ids: delIds, max_event_id: label === 'all' ? 0 : to, how });
+  await act('export', { kind: label, session_ids: ids, body_event_ids: bodyIds, activity_ids: actIds, checkin_ids: ckIds, anchor_ids: anIds, deleted_checkin_ids: ckDelIds, deleted_ids: delIds, max_event_id: label === 'all' ? 0 : to, how });
   toast(how === 'shared' ? 'Exported.' : `Downloaded ${files.length} files.`);
 }
 
@@ -738,16 +885,65 @@ document.addEventListener('click', async ev => {
     case 'planopen': ui.sheet = { type: 'plan' }; render(); break;
     case 'wwopen': ui.sheet = { type: 'ww' }; render(); break;
     case 'wwsave': ui.where = ($('#dwhere') || { value: '' }).value.trim(); ui.with = ($('#dwith') || { value: '' }).value.trim(); ui.sheet = null; render(); break;
-    case 'checkinopen': ui.ck = { unit: S.settings.tape_unit || 'in', values: {}, photos: false }; ui.sheet = { type: 'checkin' }; render(); break;
-    case 'cunit': document.querySelectorAll('.ck').forEach(i => { ui.ck.values[i.dataset.k] = i.value; }); ui.ck.unit = v; render(); break;
-    case 'cphoto': ui.ck.photos = !ui.ck.photos; el.classList.toggle('hot', ui.ck.photos); el.textContent = ui.ck.photos ? 'Progress photos taken ✓' : 'Progress photos taken?'; break;
+    case 'checkinopen': if (!ui.ck || ui.ck.date !== L.localDate()) ui.ck = ckNew(); ui.sheet = { type: 'checkin' }; render(); break;
+    case 'ckstart': ui.ck.step = 0; render(); break;
+    case 'ckback': { ckReadDom(); const ck = ui.ck; ck.warn = false; ck.skipAsk = false; ck.step = ck.step === 'summary' ? proto().sites.length - 1 : (ck.step === 0 ? 'intro' : ck.step - 1); render(); break; }
+    case 'cknext': {
+      ckReadDom(); const pr = proto(), ck = ui.ck, site = pr.sites[ck.step], msg = ckCanLeave(pr, site);
+      if (msg) { toast(msg); break; }
+      if (ckGaps(pr, site).length) { ck.warn = true; render(); break; }
+      ck.times[site.site_id] = new Date().toISOString(); ck.warn = false; ck.skipAsk = false;
+      ck.step = ck.step + 1 >= pr.sites.length ? 'summary' : ck.step + 1; render(); break;
+    }
+    case 'ckskip': ckReadDom(); ui.ck.skipAsk = true; render(); break;
+    case 'ckskipgo': { const site = proto().sites[ui.ck.step]; ui.ck.skip[site.site_id] = v; ui.ck.skipAsk = false; ui.ck.warn = false; render(); break; }
+    case 'ckunskip': delete ui.ck.skip[proto().sites[ui.ck.step].site_id]; render(); break;
+    case 'ckthird': ckReadDom(); ui.ck.third[v] = true; delete ui.ck.kept[v]; render(); { const t3 = document.querySelector(`.tk[data-k="${v}:3"]`); if (t3) t3.focus(); } break;
+    case 'ckkeep': ckReadDom(); ui.ck.kept[v] = true; ui.ck.third[v] = false; render(); break;
+    case 'cphoto': ui.ck.photos = !ui.ck.photos; el.classList.toggle('hot', ui.ck.photos); el.textContent = ui.ck.photos ? 'Progress photos taken ✓' : 'Progress photos taken today?'; break;
     case 'checkinsave': {
-      document.querySelectorAll('.ck').forEach(i => { ui.ck.values[i.dataset.k] = i.value; });
-      const vals = Object.fromEntries(Object.entries(ui.ck.values).filter(([, x]) => x !== '' && !isNaN(+x)));
-      if (!Object.keys(vals).length && !ui.ck.photos) { toast('Nothing entered.'); break; }
-      const unit = ui.ck.unit; ui.sheet = null;
-      await actMany([['setting', { key: 'tape_unit', value: unit }], ['body_checkin', { checkin_id: L.uid('ck'), date: L.localDate(), timezone: L.tz(), unit, values: vals, photos: ui.ck.photos }]]);
+      ckReadDom(); const pr = proto(), ck = ui.ck, readings = ckReadings(pr);
+      if (!readings.some(r => !r.skipped_reason) && !ck.photos) { toast('Nothing entered.'); break; }
+      const keys = new Set(readings.map(r => L.siteKey(r.site_id, r.side))), full = [...keys].every(k => readings.filter(r => L.siteKey(r.site_id, r.side) === k && !r.skipped_reason).length >= pr.trials_per_site);
+      ui.sheet = null; ui.ck = null;
+      await act('body_checkin', { checkin_id: L.uid('ck'), date: L.localDate(), timezone: L.tz(), protocol_id: pr.protocol_id, landmark_version: pr.landmark_version, photos: ck.photos, note: (ck.note || '').trim(),
+        status: full ? 'completed' : 'partial', app_version: L.APP_VERSION, readings });
       toast('Check-in saved.'); break;
+    }
+    case 'ckguide': ckReadDom(); ui.sheet = { type: 'ckguide', back: ui.sheet && ui.sheet.type === 'ckguide' ? ui.sheet.back : ui.sheet }; render(); break;
+    case 'ckguideback': ui.sheet = ui.sheet.back || null; render(); break;
+    case 'anchoropen': {
+      const all = anchorTargets(), only = v ? all.filter(t => `${t.site.site_id}:${t.sd}` === v) : all;
+      ckReadDom(); ui.an = { list: only.length ? only : all, i: 0, back: ui.sheet && ui.sheet.type === 'ckguide' ? ui.sheet.back : ui.sheet };
+      ui.sheet = { type: 'anchors' }; render(); break;
+    }
+    case 'anchorsave': case 'anchorskip': {
+      const an = ui.an, t = an.list[an.i], val = parseFloat($('#anv') ? $('#anv').value : '');
+      if (a === 'anchorsave') {
+        if (!(val > 0 && val < 150)) { toast('Enter the halfway distance in cm.'); break; }
+        const cur = L.activeAnchor(S, t.site.site_id, t.sd), d = Math.round(val * 10) / 10;
+        if (!cur || cur.distance_cm !== d) await act('body_anchor', { anchor_id: L.uid('an'), site_id: t.site.site_id, side: t.sd, reference: t.site.anchor.reference, distance_cm: d, landmark_version: proto().landmark_version });
+      }
+      if (an.i + 1 < an.list.length) { an.i++; render(); } else { ui.sheet = an.back || null; ui.an = null; render(); toast('Landmarks saved.'); }
+      break;
+    }
+    case 'anchorback': { const an = ui.an; ui.sheet = (an && an.back) || null; ui.an = null; render(); break; }
+    case 'ckpast': ui.sheet = { type: 'ckpast' }; render(); break;
+    case 'ckpastback': ui.sheet = ui.ck && ui.ck.step === 'intro' ? { type: 'checkin' } : { type: 'settings' }; render(); break;
+    case 'ckdetail': ui.sheet = { type: 'ckdetail', id: v }; render(); break;
+    case 'ckdetailback': ui.sheet = { type: 'ckpast' }; render(); break;
+    case 'ckdel1': ui.sheet = { type: 'ckdel1', id: v }; render(); break;
+    case 'ckdel2': ui.sheet = { type: 'ckdel2', id: v }; render(); break;
+    case 'ckdelgo': {
+      if (($('#ckdelword') || { value: '' }).value.trim().toLowerCase() !== 'delete') { toast('Type delete first.'); break; }
+      ui.sheet = null;
+      try {
+        const n = await deleteWhere(e => e.type === 'body_checkin' && e.data && e.data.checkin_id === v);
+        LOG = LOG.filter(e => !(e.type === 'body_checkin' && e.data && e.data.checkin_id === v));
+        await act('body_checkin_deleted', { deleted_checkin_id: v });
+        toast(`Deleted permanently (${n} record${n === 1 ? '' : 's'}).`);
+      } catch (e) { toast('Could not delete: ' + e, 5000, true); }
+      break;
     }
     case 'exmenu': ui.sheet = { type: 'exmenu' }; render(); break;
     case 'variants': ui.sheet = { type: 'variants' }; render(); break;
@@ -800,6 +996,8 @@ document.addEventListener('input', ev => {
   else if (id === 'r') { ui.r = ev.target.value === '' ? null : parseInt(ev.target.value, 10); ui.touched = true; ev.target.classList.remove('ghost'); }
   else if (id === 'ew' && ui.edit) ui.edit.w = parseFloat(ev.target.value);
   else if (id === 'er' && ui.edit) ui.edit.r = parseInt(ev.target.value, 10);
+  else if (ev.target.classList && ev.target.classList.contains('tk') && ui.ck) { const k = ev.target.dataset.k; ui.ck.v[k] = ev.target.value; delete ui.ck.kept[k.split(':').slice(0, 2).join(':')]; }
+  else if (id === 'ckdelword') { const b = $('#ckdelgo'); if (b) b.disabled = ev.target.value.trim().toLowerCase() !== 'delete'; }
 });
 
 boot();

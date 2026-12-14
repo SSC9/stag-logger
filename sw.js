@@ -1,7 +1,7 @@
 // Offline-first cache. Bump VERSION whenever a shipped file changes.
-const VERSION = 'stag-v0.4.2';
+const VERSION = 'stag-v0.5.0';
 const CORE = ['./', 'index.html', 'styles.css', 'manifest.webmanifest',
-  'js/store.js', 'js/logic.js', 'js/csv.js', 'js/avatar.js', 'js/app.js', 'data/plan.json',
+  'js/store.js', 'js/logic.js', 'js/csv.js', 'js/avatar.js', 'js/app.js', 'data/plan.json', 'data/body_protocol.json',
   'icons/icon-180.png', 'icons/icon-192.png', 'icons/icon-512.png'];
 
 self.addEventListener('install', e => {
@@ -10,7 +10,7 @@ self.addEventListener('install', e => {
     // cache: 'reload' skips the browser's HTTP cache, so a new version never mixes old and new files
     await c.addAll(CORE.map(u => new Request(u, { cache: 'reload' })));
     try {
-      const plan = await (await fetch('data/plan.json', { cache: 'reload' })).json();
+      const plan = await (await fetch('data/plan.json', 'data/body_protocol.json', { cache: 'reload' })).json();
       const imgs = [...new Set(Object.values(plan.variants || plan.exercises).flatMap(x => x.images || []))];
       await c.addAll(imgs.map(u => new Request(u, { cache: 'reload' })));
     } catch (_) { /* images are cached on first use if this fails */ }

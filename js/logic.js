@@ -1,7 +1,7 @@
 // Pure logic: folding the event log into state, week position, readiness rules, suggested
 // weights, left/right sets, rest state, timing derivation, streaks, and export rows.
 // No DOM, no storage.
-export const APP_VERSION = '0.4.2';
+export const APP_VERSION = '0.5.0';
 export const SCALES = { rir: 'rir_v1', readiness: 'readiness_v1', rpe: 'srpe_cr10_v1', severity: 'severity_v1' };
 export const REASONS = [
   ['failure', 'Hit failure'], ['gassed', 'Gassed'], ['pain', 'Pain'], ['time', 'Out of time'],
@@ -56,7 +56,7 @@ export const restFor = (plan, key, vid) => (plan.variants[vid] && plan.variants[
 
 // ---------- fold ----------
 export function fold(log, plan) {
-  const S = { settings: {}, baselines: {}, sessions: {}, order: [], bodyEvents: [], activities: [], checkins: [], deleted: [], exports: [], lastExportedEventId: 0 };
+  const S = { settings: {}, baselines: {}, sessions: {}, order: [], bodyEvents: [], activities: [], checkins: [], tape: [], anchors: [], deletedCheckins: [], deleted: [], exports: [], lastExportedEventId: 0 };
   for (const r of log) {
     const d = r.data || {}; const sess = d.session_id ? S.sessions[d.session_id] : null;
     switch (r.type) {
@@ -91,7 +91,9 @@ export function fold(log, plan) {
       case 'body_event': S.bodyEvents.push({ side: '', ...d, logged_utc: r.t }); break;
       case 'activity_logged': S.activities.push({ ...d, logged_utc: r.t, voided: false }); break;
       case 'activity_void': { const a = S.activities.find(x => x.activity_id === d.activity_id); if (a) a.voided = d.void !== false; } break;
-      case 'body_checkin': S.checkins.push({ ...d, logged_utc: r.t }); break;
+      case 'body_checkin': (d.protocol_id ? S.tape : S.checkins).push({ ...d, logged_utc: r.t }); break;
+      case 'body_anchor': S.anchors.push({ ...d, set_at_utc: r.t, superseded_by: '' }); break;
+      case 'body_checkin_deleted': S.deletedCheckins.push({ checkin_id: d.deleted_checkin_id, deleted_utc: r.t }); break;
       case 'session_deleted': S.deleted.push({ session_id: d.deleted_session_id, deleted_utc: r.t }); break;
       case 'export': S.exports.push({ ...d, t: r.t }); if (d.max_event_id) S.lastExportedEventId = Math.max(S.lastExportedEventId, d.max_event_id); break;
     }
@@ -111,6 +113,8 @@ export function fold(log, plan) {
     s.completion = s.planned_set_count ? s.performed / s.planned_set_count : 0;
     s.partial = s.completion < PARTIAL_BELOW;
   }
+  const lastAnchor = {};   // a redo supersedes the previous anchor for the same site and side; nothing is overwritten
+  for (const an of S.anchors) { const k = an.site_id + ':' + an.side, prev = lastAnchor[k]; if (prev) prev.superseded_by = an.anchor_id; lastAnchor[k] = an; }
   return S;
 }
 
@@ -383,9 +387,8 @@ export function activityRow(a) {
     source: 'manual', logged_utc: a.logged_utc };
 }
 
-// ---------- monthly body check-in (tape measurements) ----------
-export const CHECKIN_SITES = [['arm_relaxed', 'Upper arm, relaxed', 1], ['arm_flexed', 'Upper arm, flexed', 1], ['chest', 'Chest', 0], ['waist', 'Waist (at navel)', 0],
-  ['hips', 'Hips', 0], ['thigh', 'Thigh', 1], ['calf', 'Calf', 1]];
+// ---------- body check-in (tape measurements) ----------
+// Legacy (v0.4) check-ins: one row per site and side, values as entered. Kept readable and unchanged.
 export const CHECKIN_COLS = ['checkin_id', 'date', 'timezone', 'site', 'side', 'value', 'unit', 'value_cm', 'photos_taken', 'note', 'logged_utc', 'source'];
 export function checkinRows(c) {
   return Object.entries(c.values || {}).filter(([, v]) => v !== '' && v !== null && !isNaN(+v)).map(([k, v]) => {
@@ -394,7 +397,75 @@ export function checkinRows(c) {
       value_cm: Math.round(+v * (c.unit === 'in' ? 2.54 : 1) * 10) / 10, photos_taken: !!c.photos, note: c.note || '', logged_utc: c.logged_utc, source: 'manual' };
   });
 }
-export const checkinDue = S => { const last = S.checkins[S.checkins.length - 1]; return !last || (Date.now() - Date.parse(last.logged_utc)) > 28 * 86400000; };
+
+// Protocol-based check-ins (tape_simple_v1 and later). The protocol lives in data/body_protocol.json.
+export const protocolOf = (proto, id) => (proto && proto.protocols && proto.protocols[id || proto.current]) || null;
+export const siteKey = (site, side) => `${site}:${side || 'none'}`;
+export const trialKey = (site, side, trial) => `${siteKey(site, side)}:${trial}`;
+const r1 = x => Math.round(x * 10) / 10;
+// Two readings of one site disagree by at least trial_gap_cm. Rounded to 0.1 so 20.1 vs 19.1 counts as exactly 1.0.
+export const trialGap = (a, b) => (isFinite(a) && isFinite(b) && a !== '' && b !== '' && a !== null && b !== null) ? r1(Math.abs(+a - +b)) : null;
+export const needsThird = (a, b, gapCm) => { const g = trialGap(a, b); return g !== null && g >= gapCm; };
+// Derived site value: the reading itself, the mean of two, the median of three or more. Raw trials are never changed.
+export function derivedValue(trials) {
+  const v = trials.filter(x => x !== '' && x !== null && x !== undefined && isFinite(+x)).map(Number).sort((a, b) => a - b);
+  if (!v.length) return null;
+  const m = v.length % 2 ? v[(v.length - 1) / 2] : (v[v.length / 2 - 1] + v[v.length / 2]) / 2;
+  return Math.round(m * 100) / 100;
+}
+export const SKIP_LABEL = { forgot: 'Forgot', no_tape: 'No tape', injury: 'Injury', other: 'Other' };
+
+export const HEADER_COLS = ['checkin_id', 'logged_at_utc', 'timezone', 'date', 'protocol_id', 'photos_taken', 'note', 'status', 'app_version'];
+export const MEASUREMENT_COLS = ['measurement_id', 'checkin_id', 'site_id', 'side', 'trial', 'value_as_entered', 'unit_entered', 'value_cm', 'logged_at_utc',
+  'protocol_id', 'landmark_version', 'anchor_id', 'skipped_reason', 'source'];
+export const ANCHOR_COLS = ['anchor_id', 'site_id', 'side', 'reference', 'distance_cm', 'set_at_utc', 'landmark_version', 'superseded_by'];
+export const CHECKIN_DEL_COLS = ['checkin_id', 'deleted_utc'];
+export const headerRow = c => ({ checkin_id: c.checkin_id, logged_at_utc: c.logged_utc, timezone: c.timezone, date: c.date, protocol_id: c.protocol_id,
+  photos_taken: !!c.photos, note: c.note || '', status: c.status || 'completed', app_version: c.app_version || APP_VERSION });
+// Skipped readings keep a blank value and a reason; blank is never written as 0.
+export const measurementRows = c => (c.readings || []).map(r => ({ measurement_id: r.measurement_id, checkin_id: c.checkin_id, site_id: r.site_id, side: r.side || 'none',
+  trial: r.trial, value_as_entered: r.skipped_reason ? '' : (r.entered ?? r.value_cm), unit_entered: 'cm', value_cm: r.skipped_reason ? '' : r.value_cm, logged_at_utc: r.logged_utc || c.logged_utc,
+  protocol_id: c.protocol_id, landmark_version: c.landmark_version, anchor_id: r.anchor_id || '', skipped_reason: r.skipped_reason || '', source: 'manual' }));
+export const anchorRow = a => ({ anchor_id: a.anchor_id, site_id: a.site_id, side: a.side, reference: a.reference, distance_cm: a.distance_cm,
+  set_at_utc: a.set_at_utc, landmark_version: a.landmark_version, superseded_by: a.superseded_by || '' });
+export const activeAnchor = (S, site, side) => { const l = S.anchors.filter(a => a.site_id === site && a.side === (side || 'none')); return l.length ? l[l.length - 1] : null; };
+
+// One check-in folded to per-site-and-side values: { 'site:side': { site_id, side, trials: [..], skipped, derived, anchor_id } }
+export function checkinValues(c) {
+  const out = {};
+  for (const r of c.readings || []) {
+    const k = siteKey(r.site_id, r.side), e = out[k] || (out[k] = { site_id: r.site_id, side: r.side || 'none', trials: [], skipped: '', derived: null, anchor_id: '' });
+    if (r.skipped_reason) e.skipped = r.skipped_reason; else e.trials[r.trial - 1] = +r.value_cm;
+    if (r.anchor_id) e.anchor_id = r.anchor_id;
+  }
+  for (const e of Object.values(out)) e.derived = derivedValue(e.trials);
+  return out;
+}
+// Change since the previous check-in (any interval), compared only within the same protocol and landmark version, site and side.
+export function changeSince(S, c, key, flagCm = 1) {
+  const cur = checkinValues(c)[key]; if (!cur || cur.derived === null) return null;
+  const i = S.tape.findIndex(x => x.checkin_id === c.checkin_id);
+  for (let j = (i < 0 ? S.tape.length : i) - 1; j >= 0; j--) {
+    const p = S.tape[j]; if (p.protocol_id !== c.protocol_id || p.landmark_version !== c.landmark_version) continue;
+    const pv = checkinValues(p)[key]; if (!pv || pv.derived === null) continue;
+    const delta = Math.round((cur.derived - pv.derived) * 100) / 100;
+    return { prev: pv.derived, prev_date: p.date, delta, flagged: Math.abs(delta) >= flagCm, anchor_changed: !!(cur.anchor_id && pv.anchor_id && cur.anchor_id !== pv.anchor_id) };
+  }
+  return null;
+}
+// Latest derived value for a site and side under this protocol (shown as ghost text in the next check-in).
+export function lastDerived(S, protocolId, landmarkVersion, key) {
+  for (let j = S.tape.length - 1; j >= 0; j--) {
+    const p = S.tape[j]; if (p.protocol_id !== protocolId || p.landmark_version !== landmarkVersion) continue;
+    const v = checkinValues(p)[key]; if (v && v.derived !== null) return v.derived;
+  }
+  return null;
+}
+// Every check-in newest first, legacy ones labelled as such.
+export const allCheckins = S => [
+  ...S.tape.map(c => ({ checkin_id: c.checkin_id, date: c.date, logged_utc: c.logged_utc, legacy: false, protocol_id: c.protocol_id, n: (c.readings || []).filter(r => !r.skipped_reason).length })),
+  ...S.checkins.map(c => ({ checkin_id: c.checkin_id, date: c.date, logged_utc: c.logged_utc, legacy: true, protocol_id: 'legacy_v0', n: Object.values(c.values || {}).filter(v => v !== '' && !isNaN(+v)).length }))
+].sort((a, b) => b.logged_utc.localeCompare(a.logged_utc));
 
 // Tombstones: only the ID and time of a permanently deleted session, so downstream copies can be removed.
 export const DELETION_COLS = ['session_id', 'deleted_utc'];

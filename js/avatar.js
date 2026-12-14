@@ -69,3 +69,40 @@ export function stagSvg() {
     <g fill="none" stroke="currentColor" stroke-width="4.4" stroke-linecap="round" stroke-linejoin="round"><path d="${antler}"/></g>
   </svg>`;
 }
+
+// Front-view figure for the tape protocol. One line per site; `hot` (a site id) is drawn in gold and the rest faint.
+// `proto` is the protocol from data/body_protocol.json, so a new protocol needs no code. No personal values are drawn here.
+// opts: { hot, labels (guide mode: every site labelled on the right), anchors (draw the two-point landmark lines), anchorOnly (site id whose anchor line is emphasised) }
+const TAPE_BODY = `<g class="tb">
+  <path d="M112,360 Q104,430 112,498 Q104,560 112,612 L136,614 Q142,560 138,498 Q150,430 158,372 Z"/>
+  <path d="M208,360 Q216,430 208,498 Q216,560 208,612 L184,614 Q178,560 182,498 Q170,430 162,372 Z"/>
+  <ellipse cx="122" cy="620" rx="20" ry="8"/><ellipse cx="198" cy="620" rx="20" ry="8"/>
+  <path d="M100,116 Q80,124 76,150 L60,236 Q50,290 44,334 L62,338 Q72,292 80,240 L102,160 Z"/>
+  <path d="M220,116 Q240,124 244,150 L260,236 Q270,290 276,334 L258,338 Q248,292 240,240 L218,160 Z"/>
+  <circle cx="52" cy="348" r="12"/><circle cx="268" cy="348" r="12"/>
+  <path d="M100,112 Q160,96 220,112 Q232,150 222,200 Q210,250 206,282 Q214,312 216,345 Q214,370 160,378 Q106,370 104,345 Q106,312 114,282 Q110,250 98,200 Q88,150 100,112 Z"/>
+  <rect x="148" y="80" width="24" height="26" rx="6"/><ellipse cx="160" cy="52" rx="27" ry="33"/>
+  <path class="bd" d="M126,150 Q140,168 158,162 M194,150 Q180,168 162,162 M117,296 Q122,286 132,282 M203,296 Q198,286 188,282"/>
+  <circle class="bd" cx="125" cy="498" r="8"/><circle class="bd" cx="195" cy="498" r="8"/><circle cx="160" cy="268" r="2.5" class="bdf"/>
+</g>`;
+export function tapeFigureSvg(proto, opts = {}) {
+  const { hot = null, labels = false, anchors = false } = opts, sites = proto.sites;
+  const line = (l, cls) => `<line class="${cls}" x1="${l[0]}" y1="${l[1]}" x2="${l[2]}" y2="${l[3]}"/>`;
+  const faint = sites.filter(s => s.site_id !== hot).flatMap(s => s.lines.map(l => line(l, 'tl'))).join('');
+  const hotS = sites.find(s => s.site_id === hot);
+  const hotL = hotS ? hotS.lines.map(l => line(l, 'tl hot')).join('') : '';
+  const anchorSites = sites.filter(s => s.anchor_lines && (anchors || s.site_id === hot));
+  const anc = anchorSites.map(s => s.anchor_lines.map(l => `<g class="al${s.site_id === hot ? ' hot' : ''}"><line x1="${l[0]}" y1="${l[1]}" x2="${l[2]}" y2="${l[3]}"/><circle cx="${l[0]}" cy="${l[1]}" r="4.5"/><circle cx="${l[2]}" cy="${l[3]}" r="4.5"/></g>`).join('')).join('');
+  let lab = '';
+  if (labels) {
+    let lastY = -99;
+    const rows = sites.map(s => { const r = s.lines.reduce((a, l) => (Math.max(l[0], l[2]) > Math.max(a[0], a[2]) ? l : a)); return { s, ex: Math.max(r[0], r[2]) + 50, ey: r[1] === r[3] ? r[1] : (r[1] + r[3]) / 2 }; }).sort((a, b) => a.ey - b.ey);
+    for (const r of rows) {
+      const ly = Math.max(r.ey, lastY + 30); lastY = ly;
+      lab += `<polyline class="ll" points="${r.ex + 4},${r.ey} 338,${r.ey} 344,${ly}"/><text class="lt" x="350" y="${ly + 4}">${r.s.label}</text>`;
+    }
+  }
+  const vb = labels ? '84 14 420 622' : '84 14 252 622';
+  return `<svg viewBox="${vb}" class="tape${labels ? ' wide' : ''}" role="img" aria-label="Front-view body outline with tape lines at ${sites.map(s => s.label).join(', ')}">
+    <g transform="translate(50 0)">${TAPE_BODY}${anc}${faint}${hotL}</g>${lab}</svg>`;
+}
